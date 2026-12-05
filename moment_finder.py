@@ -42,7 +42,8 @@ from PIL import Image
 
 from baseline_exports import save_baselines, start_ffmpeg_thumbnail
 from live_photo import prepare_source
-from subject_detector import SubjectDetector, INPUT_DIR, OUTPUT_DIR, PROJECT_DIR
+from subject_detector import INPUT_DIR, OUTPUT_DIR, PROJECT_DIR
+from subject_preview import scan_subjects
 from target_metrics import PRESET_WEIGHTS, score_candidates, tenengrad_sharpness
 
 CANDIDATE_JPEG_QUALITY = 95  # candidates are previews only; scores use the decoded frame
@@ -198,7 +199,9 @@ def run(args):
         model_path = Path(args.model)
         if not model_path.is_absolute() and (PROJECT_DIR / model_path).is_file():
             model_path = PROJECT_DIR / model_path
-        detector = None if scene or scan is not None else SubjectDetector(model=str(model_path), confidence=args.confidence, device=args.device)
+        if not scene and scan is None:
+            print('Finding subjects...', flush=True)
+            scan = scan_subjects(source, str(model_path), args.device, args.confidence)
         # One ID, or several IDs chosen together in the app (one subject split into several entries).
         target_ids = args.target_id
         if target_ids is not None and not isinstance(target_ids, (list, tuple, set)):
@@ -225,21 +228,6 @@ def run(args):
                 subjects = []
                 if scan is not None and not scene:
                     subjects = [track['frames'][frame_index] for track in scan['tracks'] if frame_index in track['frames']]
-                elif not scene:
-                    result = detector.model.track(
-                        source=frame, persist=True, tracker=str(PROJECT_DIR / 'botsort_reid.yaml'),
-                        classes=detector.subject_class_ids, conf=args.confidence,
-                        device=args.device, verbose=False,
-                    )[0]
-                    if result.boxes is not None and result.boxes.id is not None:
-                        for box, track_id, confidence in zip(
-                            result.boxes.xyxy.cpu().tolist(), result.boxes.id.int().cpu().tolist(),
-                            result.boxes.conf.cpu().tolist(),
-                        ):
-                            x1, y1, x2, y2 = map(int, box)
-                            subjects.append(dict(frame_index=frame_index, timestamp_seconds=timestamp,
-                                               track_id=track_id, x1=x1, y1=y1, x2=x2, y2=y2,
-                                               confidence=confidence))
                 if not scene and target_ids is None and subjects:
                     locked = max(subjects, key=lambda p: (p['x2']-p['x1'])*(p['y2']-p['y1']))['track_id']
                     target_ids = {locked}

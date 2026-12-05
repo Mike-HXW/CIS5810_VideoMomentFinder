@@ -219,13 +219,19 @@ class ProgressTee:
 
 def scan_work(record: dict):
     def work(job: dict) -> dict:
-        from subject_preview import scan_subjects
+        from subject_preview import save_tracks_csv, scan_subjects
+        from tracks_gallery import save_tracks_gallery
         update(job, stage="Finding subjects")
         yolo_device, _ = devices()
         scan = scan_subjects(
             record["video"], str(PROJECT_DIR / "yolo26s.pt"), yolo_device, DETECTION_CONFIDENCE,
             progress=lambda done, total: update(job, done=done, total=total),
         )
+        scan_dir = CACHE_DIR / record["id"]
+        scan_dir.mkdir(parents=True, exist_ok=True)
+        save_tracks_csv(scan_dir / "tracks.csv", scan)
+        update(job, stage="Exporting track gallery")
+        save_tracks_gallery(scan_dir, record["video"], scan)
         subjects = []
         for track in scan["tracks"]:
             image_url = None
