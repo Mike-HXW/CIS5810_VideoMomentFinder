@@ -4,13 +4,13 @@ Algorithm
 ---------
 0. Start      The FFmpeg thumbnail baseline runs in the background (baseline_exports.py).
 1. Read       Decode the video frame by frame.
-2. Target     Subject mode: take the chosen IDs' boxes from the app's scan (or track
-              with subject_detector.py on the command line; default ID = largest
-              subject at its first detection). Several chosen IDs count as one
-              subject; if two share a frame, the larger box is used.
+2. Target     Subject mode: take the chosen IDs' boxes from the scan (the apps scan
+              before; on the command line scan_subjects() runs first; default ID =
+              largest subject at its first detection). Each group can contain several
+              IDs for one subject; if they share a frame, use the largest box.
               Scene mode: the whole frame is the target.
-3. Sample     Every sample_seconds, a frame where the target is visible becomes a
-              candidate (saved as a JPEG preview in candidates/).
+3. Sample     Sample frames where every selected group has a detection.
+              Save a JPEG preview in candidates/.
 4. Measure    For each candidate, from the decoded frame:
               - aesthetic: Aesthetic Predictor V2.5 (SigLIP), TF32 on NVIDIA GPUs;
               - sharpness: Tenengrad inside the target box (whole frame in scene mode).
@@ -63,7 +63,7 @@ def select_best(candidates, top_k, min_gap):
 
 def save_csv(path, rows, fields):
     with path.open('w', newline='', encoding='utf-8') as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction='ignore')
         writer.writeheader()
         writer.writerows(rows)
 
@@ -202,14 +202,16 @@ def run(args):
         if not scene and scan is None:
             print('Finding subjects...', flush=True)
             scan = scan_subjects(source, str(model_path), args.device, args.confidence)
-        # One ID, or several IDs chosen together in the app (one subject split into several entries).
-        target_ids = args.target_id
-        if target_ids is not None and not isinstance(target_ids, (list, tuple, set)):
-            target_ids = [target_ids]
-        target_ids = set(target_ids) if target_ids is not None else None
+        target_groups = getattr(args, 'target_groups', None)
+        if target_groups is None and args.target_id is not None:
+            # Existing CLI and app callers supply the IDs for one subject.
+            ids = args.target_id
+            target_groups = [ids if isinstance(ids, (list, tuple, set)) else [ids]]
+        group_by_id = {track_id: index for index, group in enumerate(target_groups or ())
+                       for track_id in group}
         scorer = None  # loaded on the first candidate
         candidates = []
-        target_presence = []
+        group_presence = [[] for _ in target_groups or [None]]
         frame_index = 0
         target_frames = 0
         next_sample_time = 0.0
@@ -226,35 +228,44 @@ def run(args):
                 if not success:
                     break
                 subjects = []
-                if scan is not None and not scene:
+                if not scene:
                     subjects = [track['frames'][frame_index] for track in scan['tracks'] if frame_index in track['frames']]
-                if not scene and target_ids is None and subjects:
-                    locked = max(subjects, key=lambda p: (p['x2']-p['x1'])*(p['y2']-p['y1']))['track_id']
-                    target_ids = {locked}
+                if not scene and target_groups is None and subjects:
+                    locked = max(subjects, key=_area)['track_id']
+                    target_groups = [[locked]]
+                    group_by_id[locked] = 0
                     print(f'Locked target ID {locked} (largest subject at first detection).', flush=True)
-                target = None
+                targets = [None] * len(group_presence)
                 for subject in subjects:
-                    is_target = target_ids is not None and subject['track_id'] in target_ids
-                    writer.writerow({**subject, 'is_target': is_target})
-                    # If two chosen IDs share a frame, follow the larger box.
-                    if is_target and (target is None or _area(subject) > _area(target)):
-                        target = subject
-                target_presence.append(target is not None)
-                if scene or target is not None:
-                    target_frames += int(target is not None)
+                    group_index = group_by_id.get(subject['track_id'])
+                    writer.writerow({**subject, 'is_target': group_index is not None})
+                    if group_index is not None:
+                        current = targets[group_index]
+                        if current is None or _area(subject) > _area(current):
+                            targets[group_index] = subject
+                for presence, target in zip(group_presence, targets):
+                    presence.append(target is not None)
+                all_present = all(target is not None for target in targets)
+                if scene or all_present:
+                    target_frames += int(all_present)
                     if timestamp + 1e-9 >= next_sample_time:
                         filename = f'candidates/frame_{frame_index:07d}.jpg'
                         write_image(output / filename, frame, jpeg=True)
                         if scene:
-                            candidate = {'frame_index': frame_index, 'timestamp_seconds': timestamp,
-                                         'image': filename}
-                            bbox = [0, 0, frame_width, frame_height]
+                            candidate = {'frame_index': frame_index, 'timestamp_seconds': timestamp, 'image': filename}
+                            boxes = [[0, 0, frame_width, frame_height]]
                         else:
-                            # The target box is drawn only on the final picks (best_target/).
-                            candidate = {**target, 'image': filename}
-                            bbox = [target[key] for key in ('x1', 'y1', 'x2', 'y2')]
-                        # Score the decoded frame itself, not the stored JPEG, so scores are unchanged.
-                        candidate['sharpness_raw'] = tenengrad_sharpness(frame, bbox)
+                            candidate = {**targets[0], 'image': filename}
+                            boxes = [[target[key] for key in ('x1', 'y1', 'x2', 'y2')]
+                                     for target in targets]
+                            if len(boxes) > 1:
+                                candidate['target_boxes'] = boxes
+                                candidate['target_detections'] = targets
+                        # Score the decoded frame itself (full quality).
+                        sharpness = [tenengrad_sharpness(frame, box) for box in boxes]
+                        candidate['sharpness_raw'] = sum(sharpness) / len(sharpness)
+                        if len(boxes) > 1:
+                            candidate['group_sharpness_raw'] = sharpness
                         if scorer is None:
                             scorer = AestheticScorer.shared(args.aesthetic_device)
                         candidate['aesthetic_score'] = scorer.score_frame(frame, f'frame {frame_index}')
@@ -269,19 +280,24 @@ def run(args):
         capture.release()
 
     ranking_preset = getattr(args, 'ranking_preset', 'balanced')
-    target_label = ', '.join(map(str, sorted(target_ids))) if target_ids else 'none'
+    target_ids = sorted(group_by_id) or None
+    target_label = ', '.join(map(str, target_ids)) if target_ids else 'none'
     summary = dict(source=str(source), fps=fps, frame_width=frame_width,
                    frame_height=frame_height, frame_index_base=0,
                    timestamp_method='frame_index / fps (constant-frame-rate assumption)',
-                   processed_frames=frame_index, target_id=sorted(target_ids) if target_ids else None, target_visible_frames=target_frames,
+                   processed_frames=frame_index, target_id=target_ids, target_visible_frames=target_frames,
                    sample_seconds=args.sample_seconds, min_gap_seconds=args.min_gap,
                    requested_top_k=args.top_k, candidate_count=len(candidates),
                    ranking_preset='scene' if scene else ranking_preset, mode='scene' if scene else 'subject',
                    selection='Target-aware weighted score with temporal separation',
                    status='tracking_complete')
+    if target_groups and len(target_groups) > 1:
+        summary['target_groups'] = [sorted(group) for group in target_groups]
     summary_path = output / 'summary.json'
     summary_path.write_text(json.dumps(summary, indent=2), encoding='utf-8')
     if not candidates:
+        if len(group_presence) > 1:
+            raise ValueError('No frames contain all selected subjects. Check the selected cards or remove a subject.')
         raise ValueError(f'No candidate frames for target {target_label}. See {output / "tracks.csv"}.')
 
     weights = score_candidates(
@@ -289,7 +305,8 @@ def run(args):
         output_dir=output,
         frame_width=frame_width,
         frame_height=frame_height,
-        target_presence=target_presence,
+        target_presence=group_presence[0],
+        group_presence=group_presence if len(group_presence) > 1 else None,
         fps=fps,
         preset=ranking_preset,
         scene=scene,
@@ -321,7 +338,10 @@ def run(args):
         target_filename = ''
         if not scene:
             target_filename = f'best_target/{rank:02d}_frame_{candidate["frame_index"]:07d}.png'
-            write_image(output / target_filename, draw_target(frame, candidate))
+            annotated = frame
+            for target in candidate.get('target_detections', [candidate]):
+                annotated = draw_target(annotated, target)
+            write_image(output / target_filename, annotated)
         candidate = {**candidate, 'rank': rank, 'image': filename, 'target_image': target_filename}
         best[rank - 1] = candidate
         cards.append(f'<figure><a href="{filename}"><img src="{filename}" alt="Rank {rank}"></a>'

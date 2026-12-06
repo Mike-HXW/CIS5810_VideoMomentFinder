@@ -188,6 +188,7 @@ def score_candidates(
     fps: float,
     preset: str = "balanced",
     scene: bool = False,
+    group_presence: Sequence[Sequence[bool]] | None = None,
 ) -> dict[str, float]:
     """Score candidates in place and return the weights used for this preset.
 
@@ -205,7 +206,12 @@ def score_candidates(
     # Inspect target presence within 0.5s
     stability_window_frames = max(1, round(fps * 0.5))
     for candidate in candidates:
-        bbox = [0, 0, frame_width, frame_height] if scene else [candidate[key] for key in ("x1", "y1", "x2", "y2")]
+        if scene:
+            boxes = [[0, 0, frame_width, frame_height]]
+        elif group_presence is None:
+            boxes = [[candidate[key] for key in ("x1", "y1", "x2", "y2")]]
+        else:
+            boxes = candidate["target_boxes"]
 
         # sobel gradient; callers may precompute it from the in-memory frame
         if "sharpness_raw" not in candidate:
@@ -213,22 +219,34 @@ def score_candidates(
             frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
             if frame is None:
                 raise OSError(f"Cannot read candidate image for metrics: {image_path}")
-            candidate["sharpness_raw"] = tenengrad_sharpness(frame, bbox)
+            sharpness = [tenengrad_sharpness(frame, box) for box in boxes]
+            candidate["sharpness_raw"] = sum(sharpness) / len(sharpness)
+            if group_presence is not None:
+                candidate["group_sharpness_raw"] = sharpness
         if scene:
             continue
-        stability = track_stability_for_frame(
-            target_presence, candidate["frame_index"], stability_window_frames,
-        )
-        # visibility = target size + distance from frame edges + tracking continuity
-        candidate.update(visibility_components(bbox, frame_width, frame_height, stability))
-        # composition proximity to rule-of-thirds points
-        candidate["composition_score"] = composition_score(bbox, frame_width, frame_height)
+        presence_by_group = [target_presence] if group_presence is None else group_presence
+        visibility = []
+        for box, presence in zip(boxes, presence_by_group, strict=True):
+            stability = track_stability_for_frame(presence, candidate["frame_index"], stability_window_frames)
+            visibility.append(visibility_components(box, frame_width, frame_height, stability))
+        candidate.update({key: sum(metrics[key] for metrics in visibility) / len(visibility)
+                          for key in visibility[0]})
+        candidate["composition_score"] = sum(
+            composition_score(box, frame_width, frame_height) for box in boxes
+        ) / len(boxes)
 
     # normalize aesthetics and sharpness
     aesthetic_values = [candidate["aesthetic_score"] for candidate in candidates]
     sharpness_values = [candidate["sharpness_raw"] for candidate in candidates]
     aesthetic_normalized = robust_normalize(aesthetic_values)
-    sharpness_normalized = robust_normalize(sharpness_values)
+    if group_presence is None:
+        sharpness_normalized = robust_normalize(sharpness_values)
+    else:
+        # Normalize each subject's sharpness separately before giving them equal weight.
+        per_group = [robust_normalize(values) for values in
+                     zip(*(candidate["group_sharpness_raw"] for candidate in candidates))]
+        sharpness_normalized = [sum(scores) / len(scores) for scores in zip(*per_group)]
     # selected preset produce one final ranking score
     weights = {"aesthetic": 0.7, "sharpness": 0.3} if scene else PRESET_WEIGHTS[preset]
     for candidate, aesthetic_score, sharpness_score in zip(

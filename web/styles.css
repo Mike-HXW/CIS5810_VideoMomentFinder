@@ -97,6 +97,16 @@ img { display: block; }
 .segmented button { min-height: 44px; border: 0; background: transparent; font-size: 15px; font-weight: 500; }
 .segmented button + button { border-left: 1px solid var(--line); }
 .segmented button[aria-pressed="true"] { background: var(--teal-tint); font-weight: 700; }
+.subject-groups { display: flex; gap: 6px; flex-wrap: wrap; }
+.subject-group { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.subject-group button, .add-subject {
+  min-height: 40px; padding: 0 9px; border: 0; background: var(--surface); color: var(--teal);
+}
+.subject-group button[aria-pressed="true"] { background: var(--teal-tint); font-weight: 700; }
+.subject-group button + button { border-left: 1px solid var(--line); }
+.add-subject { background: transparent; }
+.subject[disabled], .add-subject[disabled] { opacity: 0.5; }
+.add-subject[disabled] { cursor: default; }
 .subjects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .subject {
   padding: 0; border: 0; background: transparent; display: flex; flex-direction: column;

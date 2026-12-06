@@ -257,7 +257,7 @@ def analyze_work(record: dict, params: dict):
         args = argparse.Namespace(
             input=record["video"], output=None, model="yolo26s.pt",
             device=yolo_device, aesthetic_device=aesthetic_device,
-            target_id=None if scene else sorted(params["subjects"]),
+            target_id=None, target_groups=None if scene else params["subject_groups"],
             scene=scene, scan=None if scene else record["scan"],
             sample_seconds=params["sample_seconds"], top_k=params["top_k"],
             min_gap=params["min_gap"], max_seconds=params["max_seconds"],
@@ -296,9 +296,11 @@ def load_results(output: Path, record: dict, params: dict) -> dict:
         })
     labels = {s["id"]: s["label"] for s in (record.get("subjects") or [])}
     scene = params["mode"] == "scene"
+    group_labels = [" / ".join(labels.get(i, f"ID {i}") for i in group)
+                    for group in params["subject_groups"]]
     return {
         "video": record["name"], "video_id": record["id"], "frames": frames, "output": str(output),
-        "focus": "Entire scene" if scene else " + ".join(labels.get(i, f"ID {i}") for i in params["subjects"]),
+        "focus": "Entire scene" if scene else " + ".join(group_labels),
         "preset": None if scene else PRESETS[params["preset"]],
     }
 
@@ -314,7 +316,7 @@ def parse_analysis(body: dict, record: dict) -> dict:
         "top_k": int(positive_number(body.get("top_k", 5), "Top K")),
         "max_seconds": None if body.get("max_seconds") in (None, "") else positive_number(body["max_seconds"], "Max seconds"),
         "preset": body.get("preset", "balanced"),
-        "subjects": [],
+        "subject_groups": [],
     }
     if params["preset"] not in PRESETS:
         raise ValueError("Choose a valid ranking preference.")
@@ -322,15 +324,24 @@ def parse_analysis(body: dict, record: dict) -> dict:
         if record["scan"] is None:
             raise ValueError("Find subjects for this video first.")
         known = {track["id"] for track in record["scan"]["tracks"]}
-        try:
-            chosen = sorted({int(s) for s in body.get("subjects") or []})
-        except (TypeError, ValueError):
-            raise ValueError("Unknown subject.") from None
-        if not chosen:
-            raise ValueError("Tap at least one subject, or choose Entire scene.")
-        if not set(chosen) <= known:
-            raise ValueError("Unknown subject. Find subjects again.")
-        params["subjects"] = chosen
+        # Older clients send a flat list of alternative IDs for one subject.
+        groups = body.get("subject_groups", [body.get("subjects") or []])
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("Choose at least one subject, or choose Entire scene.")
+        assigned = set()
+        for group in groups:
+            if not isinstance(group, list) or not group:
+                raise ValueError("Choose at least one card for each subject.")
+            if any(type(item) is not int and not (isinstance(item, str) and item.isdecimal())
+                   for item in group):
+                raise ValueError("Invalid subject card.")
+            ids = {int(item) for item in group}
+            if not ids <= known:
+                raise ValueError("Unknown subject. Find subjects again.")
+            if assigned & ids:
+                raise ValueError("Each card can belong to only one subject.")
+            assigned.update(ids)
+            params["subject_groups"].append(sorted(ids))
     return params
 
 

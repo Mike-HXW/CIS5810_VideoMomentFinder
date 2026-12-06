@@ -37,7 +37,8 @@
     video: null,           // {id, name, duration, thumb_url, video_url, subjects}
     mode: 'scene',         // 'scene' | 'subjects'
     subjects: null,        // list from the scan
-    selected: [],          // chosen subject ids (several = one subject)
+    subjectGroups: [[]],   // one group per subject, with alternative track IDs
+    activeGroup: 0,
     showAll: false,
     preset: 'balanced',
     advanced: { sample_seconds: '0.333', top_k: '5', min_gap: '0.333', max_seconds: '' },
@@ -54,7 +55,8 @@
   function save() {
     try {
       sessionStorage.setItem('mf-state', JSON.stringify({
-        video: state.video, mode: state.mode, selected: state.selected, preset: state.preset,
+        video: state.video, mode: state.mode, subjectGroups: state.subjectGroups,
+        activeGroup: state.activeGroup, preset: state.preset,
         advanced: state.advanced, jobInfo: jobInfo,
       }));
     } catch (e) { /* private mode or storage off: the page still works */ }
@@ -66,7 +68,14 @@
       if (!saved) return;
       state.video = saved.video || null;
       state.mode = saved.mode === 'subjects' ? 'subjects' : 'scene';
-      state.selected = Array.isArray(saved.selected) ? saved.selected : [];
+      if (Array.isArray(saved.subjectGroups) && saved.subjectGroups.length && saved.subjectGroups.every(Array.isArray)) {
+        state.subjectGroups = saved.subjectGroups;
+        if (Number.isInteger(saved.activeGroup) && state.subjectGroups[saved.activeGroup]) {
+          state.activeGroup = saved.activeGroup;
+        }
+      } else if (Array.isArray(saved.selected)) {
+        state.subjectGroups = [saved.selected];
+      }
       state.preset = saved.preset || 'balanced';
       Object.assign(state.advanced, saved.advanced || {});
       Object.assign(jobInfo, saved.jobInfo || {});
@@ -113,7 +122,8 @@
   }
 
   function focusLabel() {
-    return state.mode === 'scene' ? 'Entire scene' : state.selected.map(subjectName).join(' + ');
+    return state.mode === 'scene' ? 'Entire scene'
+      : state.subjectGroups.map((group) => group.map(subjectName).join(' / ')).join(' + ');
   }
 
   // ------------------------------------------------------------ settings view
@@ -212,9 +222,18 @@
       body = '<p class="note">No people, animals or vehicles were found. Use Entire scene instead.</p>';
     } else if (sub) {
       const all = state.subjects;
+      const selected = state.subjectGroups[state.activeGroup];
+      const assigned = new Set(state.subjectGroups.flatMap((group, i) => i === state.activeGroup ? [] : group));
+      const groups = state.subjectGroups.map((group, index) => `
+        <div class="subject-group">
+          <button type="button" data-action="active-group" data-group="${index}" aria-pressed="${index === state.activeGroup}">
+            Subject ${index + 1}${group.length ? ' · ' + group.length : ''}
+          </button>
+          ${state.subjectGroups.length > 1 ? `<button type="button" data-action="remove-group" data-group="${index}" aria-label="Remove subject ${index + 1}">×</button>` : ''}
+        </div>`).join('');
       const shown = state.showAll ? all : all.slice(0, SHOWN_SUBJECTS);
       const tiles = shown.map((s) => `
-        <button type="button" class="subject" data-action="subject" data-id="${s.id}" aria-pressed="${state.selected.includes(s.id)}">
+        <button type="button" class="subject" data-action="subject" data-id="${s.id}" aria-pressed="${selected.includes(s.id)}" ${assigned.has(s.id) ? 'disabled' : ''}>
           <span class="subject-photo">
             ${s.image_url ? `<img src="${esc(s.image_url)}" alt="" loading="lazy">` : ''}
             <span class="check">${icon.check}</span>
@@ -224,10 +243,14 @@
         </button>`).join('');
       const more = all.length > shown.length
         ? `<button type="button" class="more-btn" data-action="more">Show ${all.length - shown.length} more</button>` : '';
-      const label = state.selected.length
-        ? esc(state.selected.map(subjectName).join(' + ')) + ' selected' + (state.selected.length > 1 ? ' (counted as one subject)' : '')
-        : 'Tap a subject to select it';
-      body = `<div class="subjects">${tiles}</div>${more}<span class="selected-label">${label}</span>`;
+      const label = selected.length ? esc(selected.map(subjectName).join(' / ')) : 'Choose cards for this subject.';
+      body = `<div class="subject-groups" role="group" aria-label="Selected subjects">
+        ${groups}<button type="button" class="add-subject" data-action="add-group"
+          ${state.subjectGroups.some((group) => !group.length) || assigned.size + selected.length >= all.length ? 'disabled' : ''}>+ Add subject</button>
+      </div>
+      <span class="selected-label">${label}</span>
+      <p class="note">Choose multiple cards here if they show the same subject. Add a subject to require another in the same frame.</p>
+      <div class="subjects">${tiles}</div>${more}`;
     }
     box.innerHTML = `
       <div class="segmented" role="group" aria-label="Focus">
@@ -253,7 +276,7 @@
     if (!state.video) return 'Add a video first.';
     if (state.mode === 'subjects') {
       if (!state.subjects) return 'Wait until the subjects are found.';
-      if (!state.selected.length) return 'Tap a subject, or choose Entire scene.';
+      if (state.subjectGroups.some((group) => !group.length)) return 'Choose at least one card for each subject.';
     }
     return '';
   }
@@ -291,7 +314,7 @@
   function setVideo(video) {
     state.video = video;
     state.subjects = video.subjects || null;
-    state.selected = [];
+    state.subjectGroups = [[]]; state.activeGroup = 0;
     state.showAll = false;
     state.scan = null;
     state.playing = false;
@@ -367,7 +390,9 @@
       state.subjects = subjects;
       state.video.subjects = subjects;
       const first = subjects.find((s) => s.recommended);
-      if (first && !state.selected.length) state.selected = [first.id];
+      if (first && state.subjectGroups.length === 1 && !state.subjectGroups[0].length) {
+        state.subjectGroups = [[first.id]];
+      }
       state.scan = null;
       save();
     } catch (error) {
@@ -379,7 +404,7 @@
   }
 
   function forgetVideo(message) {
-    state.video = null; state.subjects = null; state.selected = []; state.scan = null;
+    state.video = null; state.subjects = null; state.subjectGroups = [[]]; state.activeGroup = 0; state.scan = null;
     state.error = message || '';
     save(); rerender();
   }
@@ -391,7 +416,7 @@
     if (button) button.disabled = true;
     try {
       const job = await api('/api/videos/' + state.video.id + '/analyze', {
-        mode: state.mode, subjects: state.selected, preset: state.preset,
+        mode: state.mode, subject_groups: state.subjectGroups, preset: state.preset,
         sample_seconds: state.advanced.sample_seconds, top_k: state.advanced.top_k,
         min_gap: state.advanced.min_gap, max_seconds: state.advanced.max_seconds,
       });
@@ -560,7 +585,21 @@
       if (state.mode === 'subjects' && state.video && !state.subjects && !state.scan) startScan();
     } else if (action === 'subject') {
       const id = Number(target.dataset.id);
-      state.selected = state.selected.includes(id) ? state.selected.filter((x) => x !== id) : state.selected.concat(id);
+      const selected = state.subjectGroups[state.activeGroup];
+      state.subjectGroups[state.activeGroup] = selected.includes(id) ? selected.filter((x) => x !== id) : selected.concat(id);
+      save(); renderFocus(); renderAnalyze();
+    } else if (action === 'add-group') {
+      state.activeGroup = state.subjectGroups.length;
+      state.subjectGroups.push([]);
+      save(); renderFocus(); renderAnalyze();
+    } else if (action === 'active-group') {
+      state.activeGroup = Number(target.dataset.group);
+      save(); renderFocus();
+    } else if (action === 'remove-group') {
+      const index = Number(target.dataset.group);
+      state.subjectGroups.splice(index, 1);
+      if (index < state.activeGroup) state.activeGroup -= 1;
+      state.activeGroup = Math.min(state.activeGroup, state.subjectGroups.length - 1);
       save(); renderFocus(); renderAnalyze();
     } else if (action === 'more') {
       state.showAll = true; renderFocus();
@@ -577,7 +616,8 @@
     } else if (action === 'refresh-inputs') {
       loadInputs();
     } else if (action === 'new-video') {
-      state.video = null; state.subjects = null; state.selected = []; state.scan = null; state.error = '';
+      state.video = null; state.subjects = null; state.subjectGroups = [[]]; state.activeGroup = 0;
+      state.scan = null; state.error = '';
       save();
       location.hash = '#/';
     }
@@ -605,9 +645,10 @@
         const fresh = await api('/api/videos/' + state.video.id);
         state.video = fresh;
         state.subjects = fresh.subjects || null;
-        state.selected = state.selected.filter((id) => (state.subjects || []).some((s) => s.id === id));
+        const known = new Set((state.subjects || []).map((subject) => subject.id));
+        state.subjectGroups = state.subjectGroups.map((group) => group.filter((id) => known.has(id)));
       } catch (error) {
-        state.video = null; state.subjects = null; state.selected = [];
+        state.video = null; state.subjects = null; state.subjectGroups = [[]]; state.activeGroup = 0;
       }
       save();
     }
