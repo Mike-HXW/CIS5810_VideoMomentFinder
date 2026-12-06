@@ -204,8 +204,9 @@ class ProgressTee:
     def write(self, text: str) -> int:
         self.stream.write(text)
         self.buffer += text
-        while "\n" in self.buffer:
-            line, self.buffer = self.buffer.split("\n", 1)
+        # Progress bars redraw with \r instead of \n: treat both as line ends.
+        *lines, self.buffer = re.split(r"[\r\n]", self.buffer)
+        for line in lines:
             for pattern, fields in self.PATTERNS:
                 match = pattern.search(line)
                 if match:
@@ -215,6 +216,13 @@ class ProgressTee:
 
     def flush(self) -> None:
         self.stream.flush()
+
+    def isatty(self) -> bool:
+        return False  # libraries then print plain text instead of terminal tricks
+
+    def __getattr__(self, name):
+        # Anything else a library asks of sys.stdout (encoding, fileno, ...) comes from the real one.
+        return getattr(self.stream, name)
 
 
 def scan_work(record: dict):
