@@ -8,8 +8,8 @@ visibility, and composition.
 ## Setup (Windows)
 
 ```powershell
-git clone https://github.com/GeraintG/best_moment_finder.git
-cd best_moment_finder
+git clone https://github.com/Mike-HXW/CIS5810_VideoMomentFinder.git
+cd CIS5810_VideoMomentFinder
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
@@ -119,7 +119,9 @@ the second on a phone that is on the same network.
   allow it on private networks. Without that, the phone times out.
 - **Flow.** Step 1 records or picks a video (uploads go to `input/`). Step 2 chooses
   Entire scene or Find subjects; Find subjects scans the video and shows the subjects
-  two per row (tap several if one person appears as several entries). Step 3 is the
+  two per row (tap several if one person appears as several entries). **+ Add subject**
+  starts another subject; with two or more subjects, only frames that contain all of
+  them are ranked (see [Multiple subjects](#multiple-subjects)). Step 3 is the
   ranking preference. Advanced holds the sampling settings, Testing picks a file
   already in `input/`. Analyze opens a progress page, then the results with a
   download button per frame and the scores under Advanced · Scores.
@@ -293,6 +295,33 @@ more likely that two people who cross get each other's IDs.
 - It relies on Ultralytics internals (`STrack.multi_predict`,
   `BOTrack.multi_predict`, `byte_tracker.multi_gmc`, `matching.iou_distance`). Recheck it when
   `ultralytics==8.4.158` in `requirements.txt` is upgraded.
+
+## Tracking improvements and track gallery
+
+These changes keep one ID for a subject when someone else walks in front of it.
+
+- **Backup box.** While a track is lost, a Kalman prediction moved by camera-motion
+  compensation (GMC) is kept next to the frozen re-entry box, so the tracker can
+  match the returning subject at either position (`subject_detector.py`).
+- **Colour guard.** Each track keeps an HSV clothing-colour histogram from frames
+  where it is not overlapped. In a crowded match, a detection whose colours differ
+  too much from that reference is not given the track's ID.
+- **Tracklet stitching.** After the scan, fragments of the same class are joined when
+  the gap is at most 5 s and their ReID features, colours and positions agree
+  (`tracklet_stitching.py`).
+- **Track gallery.** Every subject scan from the web page writes `tracks.csv` and
+  `tracks_gallery.html` to `output/_web/<video id>/`. The gallery shows each final
+  track as a timeline of crops every 0.5 s, so ID switches are easy to spot
+  (`tracks_gallery.py`).
+- YOLO runs at `imgsz` 1280 so small and distant people are still detected.
+
+## Multiple subjects
+
+On the web page, **+ Add subject** creates another subject group; each group can hold
+several cards that show the same subject. A frame is a candidate only when every group
+is present. Subject scores such as sharpness are computed for each subject and averaged
+with equal weight, so one subject cannot dominate; the aesthetic score stays whole-frame
+(`moment_finder.py`, `target_metrics.py`).
 
 ## Tests and checks
 
