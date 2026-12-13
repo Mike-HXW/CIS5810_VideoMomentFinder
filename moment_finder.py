@@ -314,6 +314,21 @@ def run(args):
     for index, candidate in enumerate(candidates, 1):
         print(f'Metrics {index}/{len(candidates)}: frame {candidate["frame_index"]}, '
               f'final {candidate["score"]:.3f}, sharp {candidate["sharpness_score"]:.3f}', flush=True)
+    if not scene:
+        # Per-subject columns, ';'-separated in the order of the selected subjects. The
+        # track_id and box columns above keep the first subject; the scores are averages.
+        for candidate in candidates:
+            targets = candidate.get('target_detections', [candidate])
+            candidate['track_ids'] = ';'.join(str(target['track_id']) for target in targets)
+            candidate['boxes'] = ';'.join(
+                ' '.join(str(int(round(target[key]))) for key in ('x1', 'y1', 'x2', 'y2'))
+                for target in targets)
+            candidate['confidences'] = ';'.join(f'{target["confidence"]:.3f}' for target in targets)
+            for name, single in (('subject_sharpness_raw', 'sharpness_raw'),
+                                 ('subject_visibility_score', 'visibility_score'),
+                                 ('subject_composition_score', 'composition_score')):
+                values = candidate.get('group_' + single, [candidate[single]])
+                candidate[name] = ';'.join(f'{value:.4f}' for value in values)
     fields = [
         'frame_index', 'timestamp_seconds', 'track_id',
         'x1', 'y1', 'x2', 'y2', 'confidence', 'image', 'target_image',
@@ -321,6 +336,8 @@ def run(args):
         'sharpness_raw', 'sharpness_score',
         'area_ratio', 'size_score', 'edge_clearance_score',
         'track_stability_score', 'visibility_score', 'composition_score', 'score',
+        'track_ids', 'boxes', 'confidences',
+        'subject_sharpness_raw', 'subject_visibility_score', 'subject_composition_score',
     ]
     save_csv(output / 'scores.csv', sorted(candidates, key=lambda c: -c['score']), fields)
     best = select_best(candidates, args.top_k, args.min_gap)

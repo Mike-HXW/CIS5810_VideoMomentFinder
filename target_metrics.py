@@ -232,9 +232,11 @@ def score_candidates(
             visibility.append(visibility_components(box, frame_width, frame_height, stability))
         candidate.update({key: sum(metrics[key] for metrics in visibility) / len(visibility)
                           for key in visibility[0]})
-        candidate["composition_score"] = sum(
-            composition_score(box, frame_width, frame_height) for box in boxes
-        ) / len(boxes)
+        composition = [composition_score(box, frame_width, frame_height) for box in boxes]
+        candidate["composition_score"] = sum(composition) / len(composition)
+        if group_presence is not None:
+            candidate["group_visibility_score"] = [metrics["visibility_score"] for metrics in visibility]
+            candidate["group_composition_score"] = composition
 
     # normalize aesthetics and sharpness
     aesthetic_values = [candidate["aesthetic_score"] for candidate in candidates]
