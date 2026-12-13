@@ -361,6 +361,8 @@ def run(args):
             write_image(output / target_filename, annotated)
         candidate = {**candidate, 'rank': rank, 'image': filename, 'target_image': target_filename}
         best[rank - 1] = candidate
+        # IDs actually used in this frame, one per selected subject.
+        frame_ids = candidate.get('track_ids', target_label).replace(';', ', ')
         cards.append(f'<figure><a href="{filename}"><img src="{filename}" alt="Rank {rank}"></a>'
                      f'<figcaption>#{rank} · Final {candidate["score"]:.3f} · '
                      f'Aesthetic {candidate["aesthetic_normalized"]:.3f} · '
@@ -368,15 +370,18 @@ def run(args):
                      + (f'Visibility {candidate["visibility_score"]:.3f} · '
                         f'Composition {candidate["composition_score"]:.3f} · ' if not scene else '') +
                      f'{candidate["timestamp_seconds"]:.2f}s · Frame {candidate["frame_index"]}'
-                     + (f' · Subject ID {target_label}' if not scene else '') + '</figcaption>'
-                     + (f'<details><summary>Show target box</summary><a href="{target_filename}"><img src="{target_filename}" alt="Target ID {target_label}"></a></details>' if not scene else '') + '</figure>')
+                     + (f' · Subject ID {frame_ids}' if not scene else '') + '</figcaption>'
+                     + (f'<details><summary>Show target box</summary><a href="{target_filename}"><img src="{target_filename}" alt="Target ID {frame_ids}"></a></details>' if not scene else '') + '</figure>')
     save_csv(output / 'best_frames.csv', best, ['rank'] + fields)
+    # Header: '/' joins IDs of one subject, '+' separates subjects (as on the web page).
+    group_label = (' + '.join(' / '.join(map(str, sorted(group))) for group in target_groups)
+                   if target_groups else target_label)
     (output / 'index.html').write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Video Moment Finder</title>'
         '<style>body{font:16px system-ui;margin:32px;background:#f4f4f4} '
         'main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px}'
         'figure{margin:0;background:white;padding:12px}img{width:100%}figcaption{padding:12px 0}</style>'
-        f'<h1>Best Video Moments</h1><p>{html.escape(source.name)} · {"Entire scene" if scene else f"Target ID {target_label}"}</p>'
+        f'<h1>Best Video Moments</h1><p>{html.escape(source.name)} · {"Entire scene" if scene else f"Target ID {group_label}"}</p>'
         f'<p>Ranking: {"Scene" if scene else html.escape(ranking_preset)}.</p><main>'
         + ''.join(cards) + '</main></html>', encoding='utf-8',
     )
